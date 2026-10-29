@@ -16,7 +16,7 @@ large_text = (
 
 # 2. Increase num_merges to allow BPE to learn more subwords/frequent pairs
 # Moving from 5 to 50 allows the tokenizer to merge more frequent character sequences.
-bpe = BPE(num_merges=0)
+bpe = BPE(num_merges=5)
 
 # 3. Train the BPE tokenizer on the expanded text
 bpe.train(text=large_text)
