@@ -3,12 +3,12 @@ class BPE():
     def __init__(self,num_merges:int = 0):
         self.num_merges = num_merges
         self.byte_token_id_mapping = {
-            (byte,): f'tid_{byte}'
+            (byte,):byte
             for byte in range(256)
         }
         
         self.token_id_byte_mapping = {
-            f'tid_{byte}': (byte,)
+            byte: (byte,)
             for byte in range(256)
         }
 
@@ -67,8 +67,8 @@ class BPE():
             length_of_mapping = len(self.byte_token_id_mapping)
 
             if merged_flattened_byte not in self.byte_token_id_mapping:
-                self.byte_token_id_mapping[merged_flattened_byte] = f'tid_{length_of_mapping}'
-                self.token_id_byte_mapping[f'tid_{length_of_mapping}'] = merged_flattened_byte
+                self.byte_token_id_mapping[merged_flattened_byte] = f'{length_of_mapping}'
+                self.token_id_byte_mapping[f'{length_of_mapping}'] = merged_flattened_byte
                 self.merge_rules[most_frequent_pair] = self.byte_token_id_mapping[merged_flattened_byte]
 
             encoded_tokens = self._replace_pairs(encoded_tokens=encoded_tokens,pairs_to_be_replaced=most_frequent_pair,to_replace_with=self.byte_token_id_mapping[merged_flattened_byte])

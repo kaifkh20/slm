@@ -1,4 +1,7 @@
 from .tokenizer.bpe import BPE
+from .dataset.dataset import SLMDataset
+
+from torch.utils.data import DataLoader
 
 # 1. Expand with a much bigger and more diverse text dataset
 large_text = (
@@ -13,7 +16,7 @@ large_text = (
 
 # 2. Increase num_merges to allow BPE to learn more subwords/frequent pairs
 # Moving from 5 to 50 allows the tokenizer to merge more frequent character sequences.
-bpe = BPE(num_merges=50)
+bpe = BPE(num_merges=0)
 
 # 3. Train the BPE tokenizer on the expanded text
 bpe.train(text=large_text)
@@ -22,8 +25,16 @@ bpe.train(text=large_text)
 test_text = "natural language tokenization using BPE"
 encoded_output = bpe.encode(text=test_text)
 
-print(bpe.merge_rules)
-
-print("Original Text:", test_text)
 print("Encoded Tokens:", encoded_output)
-print("Decoded Token:",bpe.decode(encoded_bytes=encoded_output))
+
+dataset = SLMDataset(dataset=encoded_output,context_length=5)
+
+dataloader = DataLoader(
+    dataset=dataset,
+    batch_size=1,
+    shuffle=False
+)
+
+for x,y in dataloader:
+    print("Context: ",x)
+    print("Next Token: ",y)
