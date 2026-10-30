@@ -1,6 +1,8 @@
 from .tokenizer.bpe import BPE
 from .dataset.dataset import SLMDataset
+from .embeddings.embeddings import SLMEmbedding
 
+import torch
 from torch.utils.data import DataLoader
 
 # 1. Expand with a much bigger and more diverse text dataset
@@ -25,7 +27,7 @@ bpe.train(text=large_text)
 test_text = "natural language tokenization using BPE"
 encoded_output = bpe.encode(text=test_text)
 
-print("Encoded Tokens:", encoded_output)
+# print("Encoded Tokens:", encoded_output)
 
 dataset = SLMDataset(dataset=encoded_output,context_length=5)
 
@@ -35,6 +37,8 @@ dataloader = DataLoader(
     shuffle=False
 )
 
-for x,y in dataloader:
-    print("Context: ",x)
-    print("Next Token: ",y)
+
+embeddings = SLMEmbedding(vocab_size=len(bpe.token_id_byte_mapping),embedding_size=15,max_seq_len=dataset.context_length)
+
+print("Token Embeddings: ",embeddings._get_token_embeddings().weight.shape)
+print("Position Embeddings: ",embeddings._get_position_embeddings().weight.shape)
