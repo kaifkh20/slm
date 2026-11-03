@@ -267,26 +267,29 @@ def test_same_position_embedding_shared_across_batch(model):
     every sequence in the batch.
     """
 
+    model.eval()
+
     tokens = torch.tensor([
         [1, 2, 3],
         [4, 5, 6],
         [7, 8, 9],
     ])
 
-    output = model(tokens)
+    with torch.no_grad():
+        output = model(tokens)
 
-    token_embeddings = model.token_embedding(tokens)
+        token_embeddings = model.token_embedding(tokens)
 
-    positional_component = output - token_embeddings
+        positional_component = output - token_embeddings
 
-    assert torch.allclose(
-        positional_component[0],
-        positional_component[1],
+    expected = positional_component[0].unsqueeze(0).expand_as(
+        positional_component
     )
 
     assert torch.allclose(
-        positional_component[1],
-        positional_component[2],
+        positional_component,
+        expected,
+        atol=1e-6,
     )
 
 

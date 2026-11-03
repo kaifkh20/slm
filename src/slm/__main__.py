@@ -33,7 +33,7 @@ dataset = SLMDataset(dataset=encoded_output,context_length=5)
 
 dataloader = DataLoader(
     dataset=dataset,
-    batch_size=1,
+    batch_size=2,
     shuffle=False
 )
 
