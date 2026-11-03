@@ -4,7 +4,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from slm.transformer.transformer import Transformer
+from slm.transformer.transformer import SLMTransformer
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +82,7 @@ def sequence_length():
 
 @pytest.fixture
 def model(d_model, n_heads):
-    return Transformer(d_model=d_model, n_heads=n_heads)
+    return SLMTransformer(d_model=d_model, n_heads=n_heads)
 
 
 @pytest.fixture
@@ -130,7 +130,7 @@ def test_layer_norms_are_independent(model):
 
 
 def test_default_constructor_values():
-    model = Transformer()
+    model = SLMTransformer()
 
     assert model.layer_norm1.normalized_shape == (60,)
     assert model.layer_norm2.normalized_shape == (60,)
@@ -147,7 +147,7 @@ def test_default_constructor_values():
     ],
 )
 def test_valid_model_configurations(d_model, n_heads):
-    model = Transformer(d_model=d_model, n_heads=n_heads)
+    model = SLMTransformer(d_model=d_model, n_heads=n_heads)
 
     assert model.layer_norm1.normalized_shape == (d_model,)
     assert model.layer_norm2.normalized_shape == (d_model,)
@@ -173,7 +173,7 @@ def test_output_shape_matches_input_shape(
     d_model,
     n_heads,
 ):
-    model = Transformer(d_model=d_model, n_heads=n_heads)
+    model = SLMTransformer(d_model=d_model, n_heads=n_heads)
     x = torch.randn(batch_size, sequence_length, d_model)
 
     output = model(x)
@@ -409,10 +409,10 @@ def test_eval_mode_is_deterministic(model, input_tensor):
 
 def test_same_seed_produces_same_initialization(d_model, n_heads):
     torch.manual_seed(123)
-    model1 = Transformer(d_model=d_model, n_heads=n_heads)
+    model1 = SLMTransformer(d_model=d_model, n_heads=n_heads)
 
     torch.manual_seed(123)
-    model2 = Transformer(d_model=d_model, n_heads=n_heads)
+    model2 = SLMTransformer(d_model=d_model, n_heads=n_heads)
 
     parameters1 = list(model1.parameters())
     parameters2 = list(model2.parameters())
@@ -445,9 +445,9 @@ def test_gradient_flows_to_input(model, d_model):
 
 
 def test_gradient_flows_through_attention(d_model, n_heads):
-    model = Transformer(d_model=d_model, n_heads=n_heads)
+    model = SLMTransformer(d_model=d_model, n_heads=n_heads)
 
-    # Isolate the Transformer block from the custom attention implementation.
+    # Isolate the SLMTransformer block from the custom attention implementation.
     model.attention = LearnableModule(d_model)
     model.ffn = LearnableModule(d_model)
 
@@ -463,7 +463,7 @@ def test_gradient_flows_through_attention(d_model, n_heads):
 
 
 def test_gradient_flows_through_ffn(d_model, n_heads):
-    model = Transformer(d_model=d_model, n_heads=n_heads)
+    model = SLMTransformer(d_model=d_model, n_heads=n_heads)
 
     model.attention = LearnableModule(d_model)
     model.ffn = LearnableModule(d_model)
@@ -494,9 +494,9 @@ def test_layer_norm_parameters_receive_gradients(model, input_tensor):
 
 
 def test_optimizer_updates_parameters(d_model, n_heads):
-    model = Transformer(d_model=d_model, n_heads=n_heads)
+    model = SLMTransformer(d_model=d_model, n_heads=n_heads)
 
-    # Use simple learnable blocks so the test focuses on Transformer training.
+    # Use simple learnable blocks so the test focuses on SLMTransformer training.
     model.attention = LearnableModule(d_model)
     model.ffn = LearnableModule(d_model)
 
@@ -572,7 +572,7 @@ def test_forward_works_inside_no_grad(model, input_tensor):
 
 def test_state_dict_round_trip(tmp_path, d_model, n_heads):
     torch.manual_seed(123)
-    model1 = Transformer(d_model=d_model, n_heads=n_heads)
+    model1 = SLMTransformer(d_model=d_model, n_heads=n_heads)
     model1.eval()
 
     x = torch.randn(2, 10, d_model)
@@ -583,7 +583,7 @@ def test_state_dict_round_trip(tmp_path, d_model, n_heads):
     checkpoint_path = tmp_path / "transformer.pt"
     torch.save(model1.state_dict(), checkpoint_path)
 
-    model2 = Transformer(d_model=d_model, n_heads=n_heads)
+    model2 = SLMTransformer(d_model=d_model, n_heads=n_heads)
     model2.load_state_dict(
         torch.load(checkpoint_path, weights_only=True)
     )
@@ -652,7 +652,7 @@ def test_nan_input_propagates_nan(model, d_model):
 def test_transformer_on_cuda(d_model, n_heads):
     device = torch.device("cuda")
 
-    model = Transformer(
+    model = SLMTransformer(
         d_model=d_model,
         n_heads=n_heads,
     ).to(device)
@@ -678,7 +678,7 @@ def test_transformer_on_cuda(d_model, n_heads):
 def test_cuda_backward_pass(d_model, n_heads):
     device = torch.device("cuda")
 
-    model = Transformer(
+    model = SLMTransformer(
         d_model=d_model,
         n_heads=n_heads,
     ).to(device)

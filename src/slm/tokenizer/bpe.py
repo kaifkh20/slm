@@ -89,3 +89,26 @@ class BPE():
         ]
 
         return bytes(flattened_bytes).decode(encoding='utf-8')
+
+
+    def state_dict(self):
+        return {
+            "num_merges": self.num_merges,
+            "byte_token_id_mapping": self.byte_token_id_mapping,
+            "token_id_byte_mapping": self.token_id_byte_mapping,
+            "merge_rules": self.merge_rules,
+        }
+
+
+    def load_state_dict(self, state):
+        self.num_merges = state["num_merges"]
+
+        self.byte_token_id_mapping = (
+            state["byte_token_id_mapping"]
+        )
+
+        self.token_id_byte_mapping = (
+            state["token_id_byte_mapping"]
+        )
+
+        self.merge_rules = state["merge_rules"]

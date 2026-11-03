@@ -5,7 +5,7 @@ from slm.attention.attention import SLMAttention
 from slm.ffn.ffn import SLMFeedForwardNetwork
 
 
-class Transformer(nn.Module):
+class SLMTransformer(nn.Module):
     def __init__(self,d_model=60,n_heads=4):
         super().__init__()
         self.attention = SLMAttention(in_dim=d_model,out_dim=d_model,n_heads=n_heads)
