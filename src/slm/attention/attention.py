@@ -1,597 +1,435 @@
 import math
+
 import torch
 import torch.nn as nn
 
 
 class SLMAttention(nn.Module):
 
-    def __init__(self, in_dim, out_dim=15):
+    def __init__(self, in_dim, out_dim=60, n_heads=4):
         super().__init__()
 
         # -------------------------------------------------
-        # in_dim:
-        #   Dimension of the input token embeddings.
-        #
-        # out_dim:
-        #   Dimension of Query, Key, and Value vectors.
+        # Multi-head configuration
+        # -------------------------------------------------
         #
         # Example:
-        #   in_dim  = 10
-        #   out_dim = 15
+        #
+        #   out_dim = 60
+        #   n_heads = 4
+        #
+        # Therefore:
+        #
+        #   head_dim = 60 / 4 = 15
+        #
+        # Each attention head works on 15 dimensions.
         # -------------------------------------------------
+
+        assert out_dim % n_heads == 0, (
+            "out_dim must be divisible by n_heads"
+        )
 
         self.out_dim = out_dim
+        self.n_heads = n_heads
+        self.head_dim = out_dim // n_heads
 
         # -------------------------------------------------
-        # Learnable projection layers
+        # Q, K, V projections
         # -------------------------------------------------
         #
-        # Each token embedding is projected into:
+        # Each layer projects:
         #
-        # Query  → "What am I looking for?"
-        # Key    → "What information do I represent?"
-        # Value  → "What information should I provide?"
-        #
-        # Each Linear layer performs:
-        #
-        #   in_dim → out_dim
+        #   in_dim -> out_dim
         #
         # If:
         #
-        #   x.shape = (B, T, in_dim)
+        #   x = (B, T, in_dim)
         #
-        # then:
+        # then initially:
         #
-        #   q.shape = (B, T, out_dim)
-        #   k.shape = (B, T, out_dim)
-        #   v.shape = (B, T, out_dim)
+        #   q = (B, T, out_dim)
+        #   k = (B, T, out_dim)
+        #   v = (B, T, out_dim)
+        #
+        # The heads will be split AFTER these projections.
         # -------------------------------------------------
 
         self.wq = nn.Linear(in_dim, out_dim)
         self.wk = nn.Linear(in_dim, out_dim)
         self.wv = nn.Linear(in_dim, out_dim)
 
+        # -------------------------------------------------
+        # Final output projection
+        # -------------------------------------------------
+        #
+        # After attention, all heads are concatenated:
+        #
+        #   (B, H, T, head_dim)
+        #
+        #           ↓
+        #
+        #   (B, T, out_dim)
+        #
+        # This projection allows information from the
+        # different heads to be mixed together.
+        # -------------------------------------------------
+
+        self.wo = nn.Linear(out_dim, out_dim)
 
     def forward(self, x):
         """
-        x shape:
-
+        x:
             (B, T, in_dim)
 
-        where:
-
-            B = batch size
-            T = sequence length / number of tokens
-            in_dim = token embedding dimension
-
-        Example:
-
-            B = 2
-            T = 5
-            in_dim = 10
-
-            x.shape = (2, 5, 10)
+        returns:
+            (B, T, out_dim)
         """
 
+        # -------------------------------------------------
+        # Get dimensions from the CURRENT input.
+        #
+        # B and T belong here instead of __init__ because
+        # different forward passes can have different
+        # batch sizes and sequence lengths.
+        # -------------------------------------------------
+
+        B, T, _ = x.shape
 
         # =================================================
-        # 1. PROJECT INPUT INTO Q, K, V
+        # 1. PROJECT INTO Q, K, V
         # =================================================
         #
-        # Input:
+        # x:
         #
-        #     x
-        #     (B, T, in_dim)
+        #   (B, T, in_dim)
         #
-        # Linear projection operates on the LAST dimension.
+        #          ↓ Linear
         #
-        # Therefore:
+        # q, k, v:
         #
-        #     (B, T, in_dim)
-        #            ↓
-        #        Linear layer
-        #            ↓
-        #     (B, T, out_dim)
-        #
+        #   (B, T, out_dim)
         #
         # Example:
         #
-        #     x = (2, 5, 10)
-        #
-        #             ↓
-        #
-        #     q = (2, 5, 15)
-        #     k = (2, 5, 15)
-        #     v = (2, 5, 15)
-        #
-        #
-        # Important:
-        #
-        # Tokens DO NOT interact here.
-        #
-        # Each token embedding is independently projected
-        # through the same learned weight matrices.
+        #   (2, 5, 60)
         # =================================================
 
         q = self.wq(x)
         k = self.wk(x)
         v = self.wv(x)
 
-
         # =================================================
-        # 2. COMPUTE QK^T
+        # 2. SPLIT INTO ATTENTION HEADS
         # =================================================
         #
-        # This is where tokens start interacting.
+        # Suppose:
+        #
+        #   out_dim  = 60
+        #   n_heads  = 4
+        #   head_dim = 15
+        #
+        # First reshape:
+        #
+        #   (B, T, 60)
+        #
+        #       ↓
+        #
+        #   (B, T, 4, 15)
+        #
+        # Then transpose T and H:
+        #
+        #   (B, T, 4, 15)
+        #
+        #       ↓
+        #
+        #   (B, 4, T, 15)
+        #
+        # Final convention:
+        #
+        #   (B, H, T, head_dim)
+        #
+        # Each head can now perform attention independently.
+        # =================================================
+
+        q = q.reshape(
+            B,
+            T,
+            self.n_heads,
+            self.head_dim,
+        ).transpose(1, 2)
+
+        k = k.reshape(
+            B,
+            T,
+            self.n_heads,
+            self.head_dim,
+        ).transpose(1, 2)
+
+        v = v.reshape(
+            B,
+            T,
+            self.n_heads,
+            self.head_dim,
+        ).transpose(1, 2)
+
+        # Current shapes:
+        #
+        # q = (B, H, T, head_dim)
+        # k = (B, H, T, head_dim)
+        # v = (B, H, T, head_dim)
+
+        # =================================================
+        # 3. COMPUTE QK^T
+        # =================================================
         #
         # q:
         #
-        #     (B, T, out_dim)
+        #   (B, H, T, head_dim)
         #
-        # Example:
+        # k.transpose(-2, -1):
         #
-        #     (2, 5, 15)
+        #   (B, H, head_dim, T)
         #
+        # Therefore:
         #
-        # k:
+        #   (B,H,T,head_dim)
+        #           @
+        #   (B,H,head_dim,T)
         #
-        #     (B, T, out_dim)
+        #           ↓
         #
-        # Example:
+        #   (B,H,T,T)
         #
-        #     (2, 5, 15)
-        #
-        #
-        # We transpose the last two dimensions of K:
-        #
-        #     k.transpose(-2, -1)
-        #
-        # so:
-        #
-        #     (B, T, out_dim)
-        #
-        # becomes:
-        #
-        #     (B, out_dim, T)
-        #
-        #
-        # Example:
-        #
-        #     (2, 5, 15)
-        #
-        # becomes:
-        #
-        #     (2, 15, 5)
-        #
-        #
-        # Now matrix multiplication:
-        #
-        #     Q              K^T
-        #
-        # (2, 5, 15) @ (2, 15, 5)
-        #
-        #              ↓
-        #
-        #         (2, 5, 5)
-        #
-        #
-        # Each element represents:
-        #
-        #     Query_i · Key_j
-        #
-        # In other words:
-        #
-        # "How relevant is token j to token i?"
-        #
-        #
-        # Conceptually:
-        #
-        #               KEYS
-        #
-        #             K1 K2 K3 K4 K5
-        #
-        # Query Q1     *  *  *  *  *
-        # Query Q2     *  *  *  *  *
-        # Query Q3     *  *  *  *  *
-        # Query Q4     *  *  *  *  *
-        # Query Q5     *  *  *  *  *
-        #
+        # Each head now has its OWN T x T attention matrix.
         # =================================================
 
         similarity = torch.matmul(
             q,
-            k.transpose(-2, -1)
+            k.transpose(-2, -1),
+        )
+
+        # similarity:
+        #
+        #   (B, H, T, T)
+
+        # =================================================
+        # 4. SCALE
+        # =================================================
+        #
+        # IMPORTANT:
+        #
+        # We divide by sqrt(head_dim), NOT sqrt(out_dim).
+        #
+        # Why?
+        #
+        # Each individual attention head computes its
+        # dot product over head_dim dimensions.
+        #
+        # Example:
+        #
+        #   out_dim  = 60
+        #   n_heads  = 4
+        #   head_dim = 15
+        #
+        # Therefore divide by:
+        #
+        #   sqrt(15)
+        #
+        # NOT:
+        #
+        #   sqrt(60)
+        # =================================================
+
+        scaled_similarity = (
+            similarity / math.sqrt(self.head_dim)
         )
 
         # Shape:
         #
-        #     (B, T, T)
-        #
-        # Example:
-        #
-        #     (2, 5, 5)
-
+        #   (B, H, T, T)
 
         # =================================================
-        # 3. SCALE THE ATTENTION SCORES
+        # 5. CREATE CAUSAL MASK
         # =================================================
         #
-        # Scaled dot-product attention uses:
+        # For T = 5:
         #
-        #                QK^T
-        #         ------------------
-        #              sqrt(d_k)
+        #   1 0 0 0 0
+        #   1 1 0 0 0
+        #   1 1 1 0 0
+        #   1 1 1 1 0
+        #   1 1 1 1 1
         #
+        # Shape:
         #
-        # Here:
+        #   (T, T)
         #
-        #     d_k = out_dim
+        # The same mask will automatically broadcast across:
         #
-        #
-        # Why scale?
-        #
-        # As the dimension of Q and K increases,
-        # their dot products can become large.
-        #
-        # Large values can make softmax extremely sharp,
-        # which can lead to poor gradients.
-        #
-        # Dividing by sqrt(d_k) keeps the values in a
-        # more reasonable range.
-        #
-        #
-        # If:
-        #
-        #     out_dim = 15
-        #
-        # then:
-        #
-        #     sqrt(15) ≈ 3.87
-        #
+        #   B = batches
+        #   H = heads
         # =================================================
-
-        scaled_similarity = (
-            similarity / math.sqrt(self.out_dim)
-        )
-
-        # Shape does NOT change:
-        #
-        #     (B, T, T)
-        #
-        # Example:
-        #
-        #     (2, 5, 5)
-
-
-        # =================================================
-        # 4. CREATE THE CAUSAL MASK
-        # =================================================
-        #
-        # In GPT-style autoregressive attention,
-        # a token must NOT look at future tokens.
-        #
-        #
-        # For:
-        #
-        #     T = 5
-        #
-        # we want:
-        #
-        #     1 0 0 0 0
-        #     1 1 0 0 0
-        #     1 1 1 0 0
-        #     1 1 1 1 0
-        #     1 1 1 1 1
-        #
-        #
-        # Meaning:
-        #
-        # Query 1 can attend → Token 1
-        #
-        # Query 2 can attend → Tokens 1,2
-        #
-        # Query 3 can attend → Tokens 1,2,3
-        #
-        # Query 4 can attend → Tokens 1,2,3,4
-        #
-        # Query 5 can attend → Tokens 1,2,3,4,5
-        #
-        #
-        # Future positions contain 0.
-        #
-        # Allowed positions contain 1.
-        # =================================================
-
-        T = x.shape[1]
 
         mask = torch.tril(
             torch.ones(
                 T,
                 T,
                 device=x.device,
-                dtype=torch.bool
+                dtype=torch.bool,
             )
         )
 
-        # mask shape:
-        #
-        #     (T, T)
-        #
-        # Example:
-        #
-        #     (5, 5)
-
-
         # =================================================
-        # 5. APPLY THE CAUSAL MASK
+        # 6. APPLY CAUSAL MASK
         # =================================================
         #
-        # scaled_similarity has shape:
+        # scores:
         #
-        #     (B, T, T)
+        #   (B, H, T, T)
         #
-        # mask has shape:
+        # mask:
         #
-        #     (T, T)
+        #         (T, T)
         #
+        # PyTorch broadcasts the mask across B and H.
         #
-        # PyTorch broadcasts the mask across B.
+        # Future-token scores become -inf.
         #
+        # After softmax:
         #
-        # Example BEFORE masking:
+        #   exp(-inf) = 0
         #
-        #     0.5   0.8   1.2   0.2   0.9
-        #     0.7   1.1   0.6   0.3   1.4
-        #     0.2   0.9   1.3   0.8   0.4
-        #     ...
-        #
-        #
-        # After causal masking:
-        #
-        #     0.5   -inf  -inf  -inf  -inf
-        #
-        #     0.7    1.1  -inf  -inf  -inf
-        #
-        #     0.2    0.9   1.3  -inf  -inf
-        #
-        #     ...
-        #
-        #
-        # We replace forbidden positions with -infinity.
-        #
-        # This is important because:
-        #
-        #     exp(-infinity) = 0
-        #
-        #
-        # Therefore after softmax, future positions
-        # receive exactly zero attention.
+        # so future tokens receive zero attention.
         # =================================================
 
         scaled_similarity = scaled_similarity.masked_fill(
             ~mask,
-            float("-inf")
+            float("-inf"),
         )
 
-        # Shape still:
-        #
-        #     (B, T, T)
-        #
-        # Example:
-        #
-        #     (2, 5, 5)
-
-
         # =================================================
-        # 6. SOFTMAX → ATTENTION WEIGHTS
+        # 7. SOFTMAX
         # =================================================
         #
-        # Softmax converts similarity scores into
-        # probabilities / weights.
+        # Apply softmax across the KEY/token dimension.
         #
+        # Each:
         #
-        # dim=-1 means:
+        #   batch
+        #     ↓
+        #   head
+        #     ↓
+        #   query token
         #
-        # Apply softmax across the LAST dimension.
+        # gets a probability distribution over the tokens
+        # it is allowed to attend to.
         #
+        # Shape stays:
         #
-        # In our attention matrix:
-        #
-        #               KEYS
-        #
-        #             K1 K2 K3 K4 K5
-        #
-        # Query Q1     → softmax across this row
-        #
-        # Query Q2     → softmax across this row
-        #
-        # Query Q3     → softmax across this row
-        #
-        # ...
-        #
-        #
-        # Example:
-        #
-        # Before softmax:
-        #
-        #     [0.5, 1.2, -inf, -inf, -inf]
-        #
-        #
-        # After softmax:
-        #
-        #     [0.332, 0.668, 0, 0, 0]
-        #
-        #
-        # Therefore:
-        #
-        #     Token 2 gives:
-        #
-        #         33.2% attention → Token 1
-        #         66.8% attention → Token 2
-        #          0.0% attention → future tokens
-        #
-        #
-        # Every row sums to 1.
+        #   (B, H, T, T)
         # =================================================
 
         attention_weights = torch.softmax(
             scaled_similarity,
-            dim=-1
+            dim=-1,
         )
 
-        # Shape:
-        #
-        #     (B, T, T)
-        #
-        # Example:
-        #
-        #     (2, 5, 5)
-
-
         # =================================================
-        # 7. MULTIPLY ATTENTION WEIGHTS BY VALUES
+        # 8. ATTENTION WEIGHTS @ VALUES
         # =================================================
-        #
-        # Now that we know WHO each token should pay
-        # attention to, we retrieve information from V.
-        #
         #
         # attention_weights:
         #
-        #     (B, T, T)
-        #
-        # Example:
-        #
-        #     (2, 5, 5)
-        #
+        #   (B, H, T, T)
         #
         # v:
         #
-        #     (B, T, out_dim)
+        #   (B, H, T, head_dim)
         #
-        # Example:
+        # Therefore:
         #
-        #     (2, 5, 15)
+        #   (B,H,T,T)
+        #       @
+        #   (B,H,T,head_dim)
         #
+        #       ↓
         #
-        # Matrix multiplication:
+        #   (B,H,T,head_dim)
         #
-        #     (B, T, T)
-        #
-        #          @
-        #
-        #     (B, T, out_dim)
-        #
-        #          ↓
-        #
-        #     (B, T, out_dim)
-        #
-        #
-        # Example:
-        #
-        #     (2, 5, 5)
-        #
-        #          @
-        #
-        #     (2, 5, 15)
-        #
-        #          ↓
-        #
-        #     (2, 5, 15)
-        #
-        #
-        # Each output token is now a weighted combination
-        # of the Value vectors it is allowed to access.
-        #
-        #
-        # Example:
-        #
-        # If Token 3 has attention:
-        #
-        #     [0.2, 0.3, 0.5, 0, 0]
-        #
-        # then:
-        #
-        # output_token3 =
-        #
-        #       0.2 * V1
-        #     + 0.3 * V2
-        #     + 0.5 * V3
-        #     + 0.0 * V4
-        #     + 0.0 * V5
-        #
-        # Future information cannot enter the output.
+        # Each head now contains its own contextualized
+        # representation.
         # =================================================
 
         output = torch.matmul(
             attention_weights,
-            v
+            v,
         )
 
-        # Final shape:
+        # Example:
         #
-        #     (B, T, out_dim)
+        #   (B, 4, T, 15)
+
+        # =================================================
+        # 9. MERGE THE HEADS
+        # =================================================
+        #
+        # Currently:
+        #
+        #   (B, H, T, head_dim)
         #
         # Example:
         #
-        #     (2, 5, 15)
+        #   (B, 4, T, 15)
+        #
+        # Move T before H:
+        #
+        #   (B, T, H, head_dim)
+        #
+        # Example:
+        #
+        #   (B, T, 4, 15)
+        #
+        # Then merge:
+        #
+        #   H * head_dim = out_dim
+        #
+        #   4 * 15 = 60
+        #
+        # Therefore:
+        #
+        #   (B, T, 4, 15)
+        #
+        #          ↓
+        #
+        #   (B, T, 60)
+        # =================================================
 
+        output = output.transpose(1, 2)
+
+        output = output.reshape(
+            B,
+            T,
+            self.out_dim,
+        )
 
         # =================================================
-        # FINAL FLOW
+        # 10. FINAL OUTPUT PROJECTION
         # =================================================
         #
-        # x
-        # (B, T, in_dim)
+        # Right now the representation is effectively:
         #
-        #       ↓
+        #   [Head1 | Head2 | Head3 | Head4]
         #
-        # Q, K, V projections
+        # The final learned projection lets information
+        # from those heads interact/mix.
         #
-        #       ↓
+        #   (B,T,out_dim)
         #
-        # Q = (B, T, out_dim)
-        # K = (B, T, out_dim)
-        # V = (B, T, out_dim)
+        #          ↓ Wo
         #
-        #       ↓
-        #
-        # Q @ K^T
-        #
-        #       ↓
-        #
-        # (B, T, T)
-        #
-        #       ↓
-        #
-        # divide by sqrt(out_dim)
-        #
-        #       ↓
-        #
-        # causal mask
-        #
-        #       ↓
-        #
-        # future positions = -inf
-        #
-        #       ↓
-        #
-        # softmax(dim=-1)
-        #
-        #       ↓
-        #
-        # attention_weights
-        # (B, T, T)
-        #
-        #       ↓
-        #
-        # attention_weights @ V
-        #
-        #       ↓
-        #
-        # output
-        # (B, T, out_dim)
-        #
+        #   (B,T,out_dim)
         # =================================================
+
+        output = self.wo(output)
 
         return output

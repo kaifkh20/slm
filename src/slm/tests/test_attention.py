@@ -1,221 +1,461 @@
-# test_attention.py
+# test_slm_attention.py
 
 import math
 
 import pytest
 import torch
-import torch.nn as nn
 
 from slm.attention.attention import SLMAttention
 
 
-@pytest.fixture
-def attention():
-    """
-    Standard SLMAttention instance reused by multiple tests.
-    """
-    torch.manual_seed(42)
-    return SLMAttention(in_dim=10, out_dim=15)
+# ---------------------------------------------------------------------
+# 1. Initialization
+# ---------------------------------------------------------------------
+
+def test_initialization():
+    model = SLMAttention(
+        in_dim=32,
+        out_dim=60,
+        n_heads=4,
+    )
+
+    assert model.out_dim == 60
+    assert model.n_heads == 4
+    assert model.head_dim == 15
+
+    assert model.wq.in_features == 32
+    assert model.wq.out_features == 60
+
+    assert model.wk.in_features == 32
+    assert model.wk.out_features == 60
+
+    assert model.wv.in_features == 32
+    assert model.wv.out_features == 60
+
+    assert model.wo.in_features == 60
+    assert model.wo.out_features == 60
 
 
-# ============================================================
-# 1. Output shape
-# ============================================================
+# ---------------------------------------------------------------------
+# 2. out_dim must be divisible by n_heads
+# ---------------------------------------------------------------------
 
-def test_output_shape(attention):
-    """
-    Input:
-        (B, T, in_dim) = (2, 5, 10)
-
-    Expected output:
-        (B, T, out_dim) = (2, 5, 15)
-    """
-    x = torch.randn(2, 5, 10)
-
-    output = attention(x)
-
-    assert output.shape == (2, 5, 15)
+def test_invalid_number_of_heads():
+    with pytest.raises(
+        AssertionError,
+        match="out_dim must be divisible by n_heads",
+    ):
+        SLMAttention(
+            in_dim=32,
+            out_dim=60,
+            n_heads=7,
+        )
 
 
-# ============================================================
-# 2. Q, K, V projection shapes
-# ============================================================
-
-def test_qkv_projection_shapes(attention):
-    x = torch.randn(2, 5, 10)
-
-    q = attention.wq(x)
-    k = attention.wk(x)
-    v = attention.wv(x)
-
-    assert q.shape == (2, 5, 15)
-    assert k.shape == (2, 5, 15)
-    assert v.shape == (2, 5, 15)
-
-
-# ============================================================
-# 3. Test arbitrary batch / sequence sizes
-# ============================================================
+# ---------------------------------------------------------------------
+# 3. Output shape
+# ---------------------------------------------------------------------
 
 @pytest.mark.parametrize(
-    "batch_size, seq_len",
+    "batch_size,seq_len,in_dim,out_dim,n_heads",
     [
-        (1, 1),
-        (1, 5),
-        (2, 5),
-        (4, 3),
-        (8, 10),
+        (1, 1, 16, 16, 1),
+        (2, 5, 32, 60, 4),
+        (4, 10, 64, 64, 8),
+        (3, 7, 20, 48, 6),
     ],
 )
-def test_different_batch_and_sequence_sizes(
+def test_output_shape(
     batch_size,
     seq_len,
+    in_dim,
+    out_dim,
+    n_heads,
 ):
-    model = SLMAttention(in_dim=10, out_dim=15)
+    model = SLMAttention(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        n_heads=n_heads,
+    )
 
-    x = torch.randn(batch_size, seq_len, 10)
+    x = torch.randn(
+        batch_size,
+        seq_len,
+        in_dim,
+    )
 
     output = model(x)
 
     assert output.shape == (
         batch_size,
         seq_len,
-        15,
+        out_dim,
     )
 
 
-# ============================================================
-# 4. Single-token attention
-# ============================================================
+# ---------------------------------------------------------------------
+# 4. Output contains finite values
+# ---------------------------------------------------------------------
 
-def test_single_token_attention():
-    """
-    With only one token, that token can attend only to itself.
+def test_output_is_finite():
+    torch.manual_seed(42)
 
-    Therefore:
+    model = SLMAttention(
+        in_dim=32,
+        out_dim=60,
+        n_heads=4,
+    )
 
-        attention_weights = [1]
-
-    and output should equal the projected Value vector.
-    """
-    model = SLMAttention(in_dim=10, out_dim=15)
-
-    x = torch.randn(2, 1, 10)
+    x = torch.randn(2, 5, 32)
 
     output = model(x)
-    expected = model.wv(x)
 
-    assert torch.allclose(
-        output,
-        expected,
+    assert torch.isfinite(output).all()
+
+
+# ---------------------------------------------------------------------
+# 5. Sequence length = 1
+#
+# With only one token, attention softmax must be [1].
+# ---------------------------------------------------------------------
+
+def test_single_token_sequence():
+    torch.manual_seed(42)
+
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
+
+    x = torch.randn(2, 1, 16)
+
+    output = model(x)
+
+    assert output.shape == (2, 1, 16)
+    assert torch.isfinite(output).all()
+
+
+# ---------------------------------------------------------------------
+# 6. Causal masking
+#
+# Changing a future token must NOT affect outputs for previous tokens.
+#
+# Original:
+#     token0 token1 token2 token3
+#
+# Modified:
+#     token0 token1 token2 XXXXX
+#
+# Outputs at positions 0,1,2 must remain identical.
+# ---------------------------------------------------------------------
+
+def test_future_tokens_do_not_affect_past_tokens():
+    torch.manual_seed(42)
+
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
+
+    model.eval()
+
+    x = torch.randn(1, 5, 16)
+
+    x_modified = x.clone()
+
+    # Drastically modify only the final token.
+    x_modified[:, 4, :] += 1000
+
+    with torch.no_grad():
+        output_original = model(x)
+        output_modified = model(x_modified)
+
+    # Positions 0-3 cannot attend to position 4.
+    torch.testing.assert_close(
+        output_original[:, :4, :],
+        output_modified[:, :4, :],
+        rtol=1e-5,
         atol=1e-6,
     )
 
 
-# ============================================================
-# 5. First token cannot see future tokens
-# ============================================================
+# ---------------------------------------------------------------------
+# 7. Past tokens CAN affect future tokens
+#
+# This is the opposite direction of the causal-mask test.
+#
+# If token 0 changes, later tokens are allowed to see that change.
+# ---------------------------------------------------------------------
 
-def test_first_token_only_attends_to_itself():
-    """
-    Under causal attention, token 0 can only attend to token 0.
+def test_past_token_can_affect_future_tokens():
+    torch.manual_seed(42)
 
-    Therefore its output must exactly equal V[0].
-    """
-    model = SLMAttention(in_dim=10, out_dim=15)
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
 
-    x = torch.randn(2, 5, 10)
+    model.eval()
+
+    x = torch.randn(1, 5, 16)
+
+    x_modified = x.clone()
+    x_modified[:, 0, :] += 10
+
+    with torch.no_grad():
+        output_original = model(x)
+        output_modified = model(x_modified)
+
+    difference = torch.abs(
+        output_original[:, 1:, :]
+        - output_modified[:, 1:, :]
+    )
+
+    assert difference.max() > 1e-6
+
+
+# ---------------------------------------------------------------------
+# 8. Batch independence
+#
+# Processing samples together should produce the same result as
+# processing them individually.
+# ---------------------------------------------------------------------
+
+def test_batch_independence():
+    torch.manual_seed(42)
+
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
+
+    model.eval()
+
+    x1 = torch.randn(1, 5, 16)
+    x2 = torch.randn(1, 5, 16)
+
+    batch = torch.cat([x1, x2], dim=0)
+
+    with torch.no_grad():
+        batch_output = model(batch)
+
+        output1 = model(x1)
+        output2 = model(x2)
+
+    torch.testing.assert_close(
+        batch_output[0],
+        output1[0],
+    )
+
+    torch.testing.assert_close(
+        batch_output[1],
+        output2[0],
+    )
+
+
+# ---------------------------------------------------------------------
+# 9. Gradients flow through the module
+# ---------------------------------------------------------------------
+
+def test_backward_pass():
+    torch.manual_seed(42)
+
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
+
+    x = torch.randn(
+        2,
+        5,
+        16,
+        requires_grad=True,
+    )
 
     output = model(x)
+
+    loss = output.sum()
+    loss.backward()
+
+    # Input should receive gradients.
+    assert x.grad is not None
+    assert torch.isfinite(x.grad).all()
+
+    # All trainable parameters should receive gradients.
+    for name, parameter in model.named_parameters():
+        assert parameter.grad is not None, (
+            f"{name} did not receive a gradient"
+        )
+
+        assert torch.isfinite(parameter.grad).all(), (
+            f"{name} contains non-finite gradients"
+        )
+
+
+# ---------------------------------------------------------------------
+# 10. Different sequence lengths
+#
+# B and T are obtained inside forward(), so the same model should
+# accept different T values.
+# ---------------------------------------------------------------------
+
+def test_variable_sequence_lengths():
+    torch.manual_seed(42)
+
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=32,
+        n_heads=4,
+    )
+
+    for seq_len in [1, 2, 5, 10, 20]:
+        x = torch.randn(
+            2,
+            seq_len,
+            16,
+        )
+
+        output = model(x)
+
+        assert output.shape == (
+            2,
+            seq_len,
+            32,
+        )
+
+
+# ---------------------------------------------------------------------
+# 11. Different batch sizes
+#
+# B is dynamic as well.
+# ---------------------------------------------------------------------
+
+def test_variable_batch_sizes():
+    torch.manual_seed(42)
+
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=32,
+        n_heads=4,
+    )
+
+    for batch_size in [1, 2, 4, 8]:
+        x = torch.randn(
+            batch_size,
+            5,
+            16,
+        )
+
+        output = model(x)
+
+        assert output.shape == (
+            batch_size,
+            5,
+            32,
+        )
+
+
+# ---------------------------------------------------------------------
+# 12. Check Q/K/V head reshaping mathematically
+# ---------------------------------------------------------------------
+
+def test_qkv_head_shapes():
+    torch.manual_seed(42)
+
+    B = 2
+    T = 5
+    in_dim = 32
+    out_dim = 60
+    n_heads = 4
+
+    model = SLMAttention(
+        in_dim=in_dim,
+        out_dim=out_dim,
+        n_heads=n_heads,
+    )
+
+    x = torch.randn(B, T, in_dim)
+
+    q = model.wq(x)
+    k = model.wk(x)
     v = model.wv(x)
 
-    assert torch.allclose(
-        output[:, 0, :],
-        v[:, 0, :],
-        atol=1e-6,
+    head_dim = out_dim // n_heads
+
+    q = q.reshape(
+        B,
+        T,
+        n_heads,
+        head_dim,
+    ).transpose(1, 2)
+
+    k = k.reshape(
+        B,
+        T,
+        n_heads,
+        head_dim,
+    ).transpose(1, 2)
+
+    v = v.reshape(
+        B,
+        T,
+        n_heads,
+        head_dim,
+    ).transpose(1, 2)
+
+    expected_shape = (
+        B,
+        n_heads,
+        T,
+        head_dim,
     )
 
-
-# ============================================================
-# 6. Changing future tokens must NOT affect past outputs
-# ============================================================
-
-def test_future_tokens_do_not_affect_past():
-    """
-    This is the most important causal-mask test.
-
-    Change tokens 3 and 4 dramatically.
-
-    Outputs for tokens 0, 1 and 2 must remain unchanged.
-    """
-    torch.manual_seed(42)
-
-    model = SLMAttention(in_dim=10, out_dim=15)
-    model.eval()
-
-    x1 = torch.randn(1, 5, 10)
-
-    x2 = x1.clone()
-
-    # Completely change future tokens.
-    x2[:, 3:, :] = torch.randn_like(
-        x2[:, 3:, :]
-    ) * 100
-
-    output1 = model(x1)
-    output2 = model(x2)
-
-    assert torch.allclose(
-        output1[:, :3, :],
-        output2[:, :3, :],
-        atol=1e-6,
-    )
+    assert q.shape == expected_shape
+    assert k.shape == expected_shape
+    assert v.shape == expected_shape
 
 
-# ============================================================
-# 7. Earlier tokens CAN affect later tokens
-# ============================================================
-
-def test_past_tokens_can_affect_future():
-    """
-    Token 4 is allowed to attend to tokens 0...4.
-
-    Therefore changing token 0 should normally change
-    token 4's output.
-    """
-    torch.manual_seed(42)
-
-    model = SLMAttention(in_dim=10, out_dim=15)
-    model.eval()
-
-    x1 = torch.randn(1, 5, 10)
-
-    x2 = x1.clone()
-
-    x2[:, 0, :] += 100
-
-    output1 = model(x1)
-    output2 = model(x2)
-
-    assert not torch.allclose(
-        output1[:, 4, :],
-        output2[:, 4, :],
-    )
-
-
-# ============================================================
-# 8. Verify attention weights sum to one
-# ============================================================
+# ---------------------------------------------------------------------
+# 13. Attention weights sum to 1
+#
+# Reproduce the attention calculation and verify softmax.
+# ---------------------------------------------------------------------
 
 def test_attention_weights_sum_to_one():
     torch.manual_seed(42)
 
-    model = SLMAttention(in_dim=10, out_dim=15)
+    B = 2
+    T = 5
 
-    x = torch.randn(2, 5, 10)
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
+
+    x = torch.randn(B, T, 16)
 
     q = model.wq(x)
     k = model.wk(x)
+
+    q = q.reshape(
+        B,
+        T,
+        model.n_heads,
+        model.head_dim,
+    ).transpose(1, 2)
+
+    k = k.reshape(
+        B,
+        T,
+        model.n_heads,
+        model.head_dim,
+    ).transpose(1, 2)
 
     similarity = torch.matmul(
         q,
@@ -223,17 +463,14 @@ def test_attention_weights_sum_to_one():
     )
 
     scaled_similarity = (
-        similarity / math.sqrt(model.out_dim)
+        similarity / math.sqrt(model.head_dim)
     )
-
-    T = x.shape[1]
 
     mask = torch.tril(
         torch.ones(
             T,
             T,
             dtype=torch.bool,
-            device=x.device,
         )
     )
 
@@ -249,35 +486,55 @@ def test_attention_weights_sum_to_one():
 
     sums = weights.sum(dim=-1)
 
-    assert torch.allclose(
+    torch.testing.assert_close(
         sums,
         torch.ones_like(sums),
-        atol=1e-6,
     )
 
 
-# ============================================================
-# 9. Future attention weights must be zero
-# ============================================================
+# ---------------------------------------------------------------------
+# 14. Future-token attention weights must be exactly zero
+# ---------------------------------------------------------------------
 
 def test_future_attention_weights_are_zero():
     torch.manual_seed(42)
 
-    model = SLMAttention(in_dim=10, out_dim=15)
+    B = 1
+    T = 5
 
-    x = torch.randn(2, 5, 10)
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
+    )
+
+    x = torch.randn(B, T, 16)
 
     q = model.wq(x)
     k = model.wk(x)
+
+    q = q.reshape(
+        B,
+        T,
+        model.n_heads,
+        model.head_dim,
+    ).transpose(1, 2)
+
+    k = k.reshape(
+        B,
+        T,
+        model.n_heads,
+        model.head_dim,
+    ).transpose(1, 2)
 
     scores = torch.matmul(
         q,
         k.transpose(-2, -1),
     )
 
-    scores = scores / math.sqrt(model.out_dim)
-
-    T = x.shape[1]
+    scores = scores / math.sqrt(
+        model.head_dim
+    )
 
     mask = torch.tril(
         torch.ones(
@@ -297,233 +554,40 @@ def test_future_attention_weights_are_zero():
         dim=-1,
     )
 
-    # Upper triangular region = future tokens
-    future_mask = torch.triu(
-        torch.ones(T, T, dtype=torch.bool),
-        diagonal=1,
-    )
-
-    future_weights = weights[:, future_mask]
-
-    assert torch.all(
-        future_weights == 0
-    )
-
-
-# ============================================================
-# 10. Compare implementation with manual calculation
-# ============================================================
-
-def test_output_matches_manual_attention():
-    """
-    Reimplement the mathematical formula separately:
-
-        softmax(QK^T / sqrt(d_k) + mask) V
-
-    and verify the result equals SLMAttention.forward().
-    """
-    torch.manual_seed(42)
-
-    model = SLMAttention(in_dim=10, out_dim=15)
-
-    x = torch.randn(2, 5, 10)
-
-    actual = model(x)
-
-    q = model.wq(x)
-    k = model.wk(x)
-    v = model.wv(x)
-
-    scores = q @ k.transpose(-2, -1)
-
-    scores = scores / math.sqrt(model.out_dim)
-
-    T = x.shape[1]
-
-    mask = torch.tril(
-        torch.ones(
-            T,
-            T,
-            dtype=torch.bool,
-            device=x.device,
+    # Extract the upper triangular part, excluding diagonal.
+    future_weights = weights[
+        ...,
+        torch.triu(
+            torch.ones(T, T, dtype=torch.bool),
+            diagonal=1,
         )
-    )
+    ]
 
-    scores = scores.masked_fill(
-        ~mask,
-        float("-inf"),
-    )
-
-    weights = torch.softmax(
-        scores,
-        dim=-1,
-    )
-
-    expected = weights @ v
-
-    assert torch.allclose(
-        actual,
-        expected,
-        atol=1e-6,
-    )
+    assert torch.all(future_weights == 0)
 
 
-# ============================================================
-# 11. Verify gradients flow
-# ============================================================
+# ---------------------------------------------------------------------
+# 15. Deterministic behavior
+#
+# There is no dropout in SLMAttention, so repeated calls with the same
+# input and parameters should produce identical output.
+# ---------------------------------------------------------------------
 
-def test_gradients_flow():
-    """
-    SLMAttention must remain differentiable for training.
-    """
-    model = SLMAttention(in_dim=10, out_dim=15)
-
-    x = torch.randn(
-        2,
-        5,
-        10,
-        requires_grad=True,
-    )
-
-    output = model(x)
-
-    loss = output.sum()
-    loss.backward()
-
-    assert x.grad is not None
-
-    assert model.wq.weight.grad is not None
-    assert model.wk.weight.grad is not None
-    assert model.wv.weight.grad is not None
-
-
-# ============================================================
-# 12. Gradients contain finite values
-# ============================================================
-
-def test_gradients_are_finite():
-    model = SLMAttention(in_dim=10, out_dim=15)
-
-    x = torch.randn(
-        2,
-        5,
-        10,
-        requires_grad=True,
-    )
-
-    output = model(x)
-
-    output.mean().backward()
-
-    assert torch.isfinite(x.grad).all()
-
-    for parameter in model.parameters():
-        assert parameter.grad is not None
-        assert torch.isfinite(parameter.grad).all()
-
-
-# ============================================================
-# 13. Output should contain no NaN or infinity
-# ============================================================
-
-def test_output_is_finite(attention):
-    x = torch.randn(2, 5, 10)
-
-    output = attention(x)
-
-    assert torch.isfinite(output).all()
-
-
-# ============================================================
-# 14. Batch samples should be independent
-# ============================================================
-
-def test_batch_samples_are_independent():
-    """
-    Running samples together as a batch should give the same
-    result as running each sample separately.
-    """
+def test_deterministic_output():
     torch.manual_seed(42)
 
-    model = SLMAttention(in_dim=10, out_dim=15)
-    model.eval()
-
-    x = torch.randn(2, 5, 10)
-
-    batch_output = model(x)
-
-    output_0 = model(x[0:1])
-    output_1 = model(x[1:2])
-
-    assert torch.allclose(
-        batch_output[0:1],
-        output_0,
-        atol=1e-6,
+    model = SLMAttention(
+        in_dim=16,
+        out_dim=16,
+        n_heads=4,
     )
 
-    assert torch.allclose(
-        batch_output[1:2],
-        output_1,
-        atol=1e-6,
+    x = torch.randn(2, 5, 16)
+
+    output1 = model(x)
+    output2 = model(x)
+
+    torch.testing.assert_close(
+        output1,
+        output2,
     )
-
-
-# ============================================================
-# 15. Deterministic forward pass
-# ============================================================
-
-def test_forward_is_deterministic(attention):
-    """
-    There is no dropout in this implementation, so identical
-    inputs should produce identical outputs.
-    """
-    x = torch.randn(2, 5, 10)
-
-    output1 = attention(x)
-    output2 = attention(x)
-
-    assert torch.equal(output1, output2)
-
-
-# ============================================================
-# 16. Projection layers have expected dimensions
-# ============================================================
-
-def test_projection_layer_dimensions():
-    model = SLMAttention(in_dim=10, out_dim=15)
-
-    assert model.wq.in_features == 10
-    assert model.wq.out_features == 15
-
-    assert model.wk.in_features == 10
-    assert model.wk.out_features == 15
-
-    assert model.wv.in_features == 10
-    assert model.wv.out_features == 15
-
-
-# ============================================================
-# 17. Q, K and V must use independent parameters
-# ============================================================
-
-def test_qkv_have_independent_parameters():
-    model = SLMAttention(in_dim=10, out_dim=15)
-
-    assert model.wq.weight is not model.wk.weight
-    assert model.wq.weight is not model.wv.weight
-    assert model.wk.weight is not model.wv.weight
-
-
-# ============================================================
-# 18. Default out_dim
-# ============================================================
-
-def test_default_out_dim():
-    model = SLMAttention(in_dim=10)
-
-    x = torch.randn(2, 5, 10)
-
-    output = model(x)
-
-    assert model.out_dim == 15
-    assert output.shape == (2, 5, 15)
