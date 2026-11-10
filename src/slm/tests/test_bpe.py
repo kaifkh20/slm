@@ -7,10 +7,11 @@ large_text = (
     "Hello! My name is Kaif Khan. I am a software engineer passionate about "
     "natural language processing and tokenization techniques. Byte Pair Encoding, "
     "or BPE, is a simple yet powerful data compression technique that iteratively "
-    "replaces the most frequent pair of bytes in a sequence with a single, unused byte. "
-    "In modern NLP, BPE is widely used for subword tokenization in large language models "
-    "because it effectively handles out-of-vocabulary words by breaking them down into "
-    "smaller, meaningful subword units. Let's see how well it trains on this paragraph!"
+    "replaces the most frequent pair of bytes in a sequence with a single token. "
+    "In modern NLP, BPE is widely used for subword tokenization in large language "
+    "models because it effectively handles out-of-vocabulary words by breaking them "
+    "down into smaller, meaningful subword units. Let's see how well it trains on "
+    "this paragraph!"
 )
 
 
@@ -26,12 +27,12 @@ def trained_bpe():
 # ------------------------------------------------------------------
 
 def test_decoder(trained_bpe):
-    test_text = "natural language tokenization using BPE"
+    text = "natural language tokenization using BPE"
 
-    encoded = trained_bpe.encode(text=test_text)
-    decoded = trained_bpe.decode(encoded_bytes=encoded)
+    encoded = trained_bpe.encode(text=text)
+    decoded = trained_bpe.decode(encoded_tokens=encoded)
 
-    assert decoded == test_text
+    assert decoded == text
 
 
 @pytest.mark.parametrize(
@@ -51,11 +52,12 @@ def test_decoder(trained_bpe):
         "line1\nline2\nline3",
         "1234567890",
         "!@#$%^&*()",
+        "",
     ],
 )
 def test_round_trip_various_strings(trained_bpe, text):
     encoded = trained_bpe.encode(text=text)
-    decoded = trained_bpe.decode(encoded_bytes=encoded)
+    decoded = trained_bpe.decode(encoded_tokens=encoded)
 
     assert decoded == text
 
@@ -109,6 +111,26 @@ def test_merges_reduce_or_preserve_encoded_length():
 
 
 # ------------------------------------------------------------------
+# Base encoding
+# ------------------------------------------------------------------
+
+def test_base_encoding_matches_utf8_bytes():
+    bpe = BPE()
+
+    text = "hello"
+
+    assert bpe._base_encode(text) == list(text.encode("utf-8"))
+
+
+def test_base_encoding_unicode_matches_utf8_bytes():
+    bpe = BPE()
+
+    text = "नमस्ते 🚀"
+
+    assert bpe._base_encode(text) == list(text.encode("utf-8"))
+
+
+# ------------------------------------------------------------------
 # Losslessness
 # ------------------------------------------------------------------
 
@@ -117,7 +139,7 @@ def test_encoding_does_not_change_original_text(trained_bpe):
 
     encoded = trained_bpe.encode(text=text)
 
-    assert trained_bpe.decode(encoded_bytes=encoded) == text
+    assert trained_bpe.decode(encoded_tokens=encoded) == text
 
 
 def test_repeated_encode_produces_same_output(trained_bpe):
@@ -134,8 +156,11 @@ def test_repeated_decode_produces_same_output(trained_bpe):
 
     encoded = trained_bpe.encode(text=text)
 
-    assert trained_bpe.decode(encoded_bytes=encoded) == text
-    assert trained_bpe.decode(encoded_bytes=encoded) == text
+    first = trained_bpe.decode(encoded_tokens=encoded)
+    second = trained_bpe.decode(encoded_tokens=encoded)
+
+    assert first == text
+    assert second == text
 
 
 # ------------------------------------------------------------------
@@ -146,7 +171,7 @@ def test_unseen_words_round_trip(trained_bpe):
     text = "supercalifragilisticexpialidocious"
 
     encoded = trained_bpe.encode(text=text)
-    decoded = trained_bpe.decode(encoded_bytes=encoded)
+    decoded = trained_bpe.decode(encoded_tokens=encoded)
 
     assert decoded == text
 
@@ -156,7 +181,7 @@ def test_completely_different_text_round_trip(trained_bpe):
 
     encoded = trained_bpe.encode(text=text)
 
-    assert trained_bpe.decode(encoded_bytes=encoded) == text
+    assert trained_bpe.decode(encoded_tokens=encoded) == text
 
 
 # ------------------------------------------------------------------
@@ -179,7 +204,7 @@ def test_completely_different_text_round_trip(trained_bpe):
 )
 def test_unicode_round_trip(trained_bpe, text):
     encoded = trained_bpe.encode(text=text)
-    decoded = trained_bpe.decode(encoded_bytes=encoded)
+    decoded = trained_bpe.decode(encoded_tokens=encoded)
 
     assert decoded == text
 
@@ -191,8 +216,9 @@ def test_train_on_unicode():
     bpe.train(text=text)
 
     encoded = bpe.encode(text=text)
+    decoded = bpe.decode(encoded_tokens=encoded)
 
-    assert bpe.decode(encoded_bytes=encoded) == text
+    assert decoded == text
 
 
 # ------------------------------------------------------------------
@@ -204,7 +230,7 @@ def test_case_is_preserved(trained_bpe):
 
     encoded = trained_bpe.encode(text=text)
 
-    assert trained_bpe.decode(encoded_bytes=encoded) == text
+    assert trained_bpe.decode(encoded_tokens=encoded) == text
 
 
 # ------------------------------------------------------------------
@@ -227,7 +253,7 @@ def test_case_is_preserved(trained_bpe):
 def test_whitespace_preserved(trained_bpe, text):
     encoded = trained_bpe.encode(text=text)
 
-    assert trained_bpe.decode(encoded_bytes=encoded) == text
+    assert trained_bpe.decode(encoded_tokens=encoded) == text
 
 
 # ------------------------------------------------------------------
@@ -260,13 +286,23 @@ def test_encoding_is_deterministic_between_instances():
 # Tiny training sets
 # ------------------------------------------------------------------
 
+def test_empty_training_text():
+    bpe = BPE(num_merges=50)
+
+    bpe.train(text="")
+
+    assert bpe.merge_rules == {}
+    assert bpe.encode(text="") == []
+    assert bpe.decode(encoded_tokens=[]) == ""
+
+
 def test_single_character_training():
     bpe = BPE(num_merges=50)
     bpe.train(text="a")
 
     encoded = bpe.encode(text="a")
 
-    assert bpe.decode(encoded_bytes=encoded) == "a"
+    assert bpe.decode(encoded_tokens=encoded) == "a"
 
 
 def test_two_character_training():
@@ -275,7 +311,7 @@ def test_two_character_training():
 
     encoded = bpe.encode(text="ab")
 
-    assert bpe.decode(encoded_bytes=encoded) == "ab"
+    assert bpe.decode(encoded_tokens=encoded) == "ab"
 
 
 def test_repeated_single_character():
@@ -286,7 +322,8 @@ def test_repeated_single_character():
 
     encoded = bpe.encode(text=text)
 
-    assert bpe.decode(encoded_bytes=encoded) == text
+    assert bpe.decode(encoded_tokens=encoded) == text
+    assert len(encoded) < len(text.encode("utf-8"))
 
 
 # ------------------------------------------------------------------
@@ -300,13 +337,32 @@ def test_large_input_round_trip(trained_bpe):
     ) * 1000
 
     encoded = trained_bpe.encode(text=text)
-    decoded = trained_bpe.decode(encoded_bytes=encoded)
+    decoded = trained_bpe.decode(encoded_tokens=encoded)
 
     assert decoded == text
 
 
 # ------------------------------------------------------------------
-# Regression: encode must not mutate learned rules
+# State
+# ------------------------------------------------------------------
+
+def test_state_dict_round_trip(trained_bpe):
+    state = trained_bpe.state_dict()
+
+    restored = BPE()
+    restored.load_state_dict(state)
+
+    text = "natural language processing using BPE"
+
+    assert restored.encode(text=text) == trained_bpe.encode(text=text)
+
+    encoded = restored.encode(text=text)
+
+    assert restored.decode(encoded_tokens=encoded) == text
+
+
+# ------------------------------------------------------------------
+# Regression: inference must not mutate learned state
 # ------------------------------------------------------------------
 
 def test_encode_does_not_modify_merge_rules(trained_bpe):
@@ -321,6 +377,6 @@ def test_decode_does_not_modify_merge_rules(trained_bpe):
     before = trained_bpe.merge_rules.copy()
 
     encoded = trained_bpe.encode(text="natural language")
-    trained_bpe.decode(encoded_bytes=encoded)
+    trained_bpe.decode(encoded_tokens=encoded)
 
     assert trained_bpe.merge_rules == before
